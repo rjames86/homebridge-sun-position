@@ -1,7 +1,7 @@
 import axios from 'axios';
 import WebSocket from 'ws';
 import { EventEmitter } from 'events';
-import { Logger, Logging } from 'homebridge';
+import { Logging } from 'homebridge';
 
 const BASE_URL = 'https://swd.weatherflow.com/swd/rest';
 const STATION_OBSERVATION_URL = (stationId: string) => `${BASE_URL}/observations/station/${stationId}`;
@@ -494,8 +494,15 @@ export class Tempest extends EventEmitter {
       // Send stop listening message if connected
       this.sendStopListening();
 
-      this.ws.close();
+      const ws = this.ws;
       this.ws = undefined;
+
+      // Close with code 1000 (normal closure) so the server counts this connection as cleanly closed.
+      // Force-terminate after 2 seconds if the close handshake doesn't complete, preventing ghost
+      // connections that count against the rate limit on next startup.
+      ws.close(1000, 'Plugin shutting down');
+      const terminateTimer = setTimeout(() => ws.terminate(), 2000);
+      ws.once('close', () => clearTimeout(terminateTimer));
     }
   }
 

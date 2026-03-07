@@ -28,6 +28,7 @@ export class SunPositionPlatform implements DynamicPlatformPlugin {
   // this is used to track restored cached accessories
   public readonly accessories: Map<string, PlatformAccessory> = new Map();
   public readonly discoveredCacheUUIDs: string[] = [];
+  private readonly accessoryHandlers: SunPositionAccessory[] = [];
 
   // This is only required when using Custom Services and Characteristics not support by HomeKit
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -57,6 +58,13 @@ export class SunPositionPlatform implements DynamicPlatformPlugin {
       log.debug('Executed didFinishLaunching callback');
       // run the method to discover / register your devices as accessories
       this.discoverDevices();
+    });
+
+    this.api.on('shutdown', () => {
+      log.debug('Homebridge shutting down, cleaning up accessories');
+      for (const handler of this.accessoryHandlers) {
+        handler.destroy();
+      }
     });
   }
 
@@ -107,7 +115,7 @@ export class SunPositionPlatform implements DynamicPlatformPlugin {
       this.api.updatePlatformAccessories([existingAccessory]);
 
       // create the accessory handler for the restored accessory
-      new SunPositionAccessory(this, existingAccessory);
+      this.accessoryHandlers.push(new SunPositionAccessory(this, existingAccessory));
     } else {
       // the accessory does not yet exist, so we need to create it
       this.log.info('Adding new accessory:', sunDevice.displayName);
@@ -119,7 +127,7 @@ export class SunPositionPlatform implements DynamicPlatformPlugin {
       accessory.context.device = sunDevice;
 
       // create the accessory handler for the newly create accessory
-      new SunPositionAccessory(this, accessory);
+      this.accessoryHandlers.push(new SunPositionAccessory(this, accessory));
 
       // link the accessory to your platform
       this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
