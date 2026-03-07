@@ -423,8 +423,6 @@ export class SunPositionAccessory {
 
     // Run the fallback check every 10 minutes for WebSocket monitoring
     this.weatherFallbackTimer = setInterval(fallbackCheck, 10 * 60 * 1000);
-    // Also run it once immediately after a short delay to check initial state
-    setTimeout(fallbackCheck, 10000);
   }
 
   private async updatePosition() {

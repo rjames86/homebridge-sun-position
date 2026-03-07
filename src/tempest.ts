@@ -358,7 +358,8 @@ export class Tempest extends EventEmitter {
       this.sendStopListening();
 
       this.emit('error', error);
-      this.scheduleReconnect(stationId, logger);
+      // Do not call scheduleReconnect here — the 'close' event always fires after 'error'
+      // and will handle reconnection, preventing double-scheduling.
     });
 
     this.ws.on('close', (code, reason) => {
@@ -465,6 +466,12 @@ export class Tempest extends EventEmitter {
 
     if (this.isConnecting) {
       logger.debug('WebSocket connection already in progress');
+      return false;
+    }
+
+    // If a reconnect is already scheduled via backoff, don't bypass it
+    if (this.reconnectTimer) {
+      logger.debug('WebSocket reconnect already scheduled, skipping manual reconnect');
       return false;
     }
 
