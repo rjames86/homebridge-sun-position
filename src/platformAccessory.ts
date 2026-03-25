@@ -382,47 +382,24 @@ export class SunPositionAccessory {
   }
 
   private startWeatherDataFallback(stationId: string) {
-    const device = this.accessory.context.device as SunPositionDevice;
+    this.platform.log.info('Starting weather data API fallback (polls every 15 minutes when WebSocket is unavailable)');
 
-    this.platform.log.info(`Starting weather data fallback checks every 10 minutes for WebSocket reliability`);
-
-    // Check WebSocket connection and fallback to API if needed
+    // Poll the HTTP API every 15 minutes when WebSocket is not connected
     const fallbackCheck = async () => {
-      if (!this.tempest) {
+      if (!this.tempest || this.tempest.isConnected()) {
         return;
       }
 
-      const now = Date.now();
-      const timeSinceLastWebSocketUpdate = now - this.lastWebSocketUpdate;
-
-      // If no WebSocket update in last 5 minutes, or WebSocket disconnected, use HTTP API
-      const shouldUseAPI = !this.tempest.isConnected() || timeSinceLastWebSocketUpdate > 5 * 60 * 1000;
-
-      if (shouldUseAPI) {
-        if (!this.tempest.isConnected()) {
-          this.platform.log.warn('WebSocket not connected, using HTTP API');
-        } else {
-          this.platform.log.info('No WebSocket updates recently, using HTTP API');
-        }
-
-        // Try to reconnect WebSocket if disconnected (but don't be aggressive)
-        if (!this.tempest.isConnected()) {
-          this.platform.log.info('WebSocket disconnected, attempting reconnection');
-          await this.tempest.reconnectIfNeeded(stationId, this.platform.log);
-        }
-
-        // Use HTTP API for current data
-        try {
-          const tempestData = await this.tempest.getStationObservation(stationId);
-          this.updateWeatherData(tempestData, 'api');
-        } catch (err) {
-          this.platform.log.error('HTTP API request failed:', err instanceof Error ? err.message : 'Unknown error');
-        }
+      this.platform.log.warn('WebSocket not connected, fetching weather data via HTTP API');
+      try {
+        const tempestData = await this.tempest.getStationObservation(stationId);
+        this.updateWeatherData(tempestData, 'api');
+      } catch (err) {
+        this.platform.log.error('HTTP API request failed:', err instanceof Error ? err.message : 'Unknown error');
       }
     };
 
-    // Run the fallback check every 10 minutes for WebSocket monitoring
-    this.weatherFallbackTimer = setInterval(fallbackCheck, 10 * 60 * 1000);
+    this.weatherFallbackTimer = setInterval(fallbackCheck, 15 * 60 * 1000);
   }
 
   private async updatePosition() {
@@ -434,8 +411,6 @@ export class SunPositionAccessory {
       const position = suncalc.getPosition(now, device.location.lat, device.location.long);
       const altitude = (position.altitude * 180) / Math.PI;
       const azimuth = ((position.azimuth * 180) / Math.PI + 180) % 360;
-
-      this.platform.log.info(`Sun is ${altitude.toFixed(1)}° high at ${azimuth.toFixed(1)}°`);
 
       // Update custom characteristics
       if (this.altitudeCharacteristic) {
@@ -468,11 +443,6 @@ export class SunPositionAccessory {
       if (this.sunBelowHorizonCharacteristic) {
         this.sunBelowHorizonCharacteristic.updateValue(sunBelowHorizon);
       }
-
-      this.platform.log.info(
-        `Sun position: South=${sunFacingSouth}, East=${sunFacingEast}, West=${sunFacingWest}, ` +
-        `High=${sunHighElevation}, BelowHorizon=${sunBelowHorizon}`,
-      );
 
       // Weather data is now handled by WebSocket real-time updates in setupTempestWebSocket
       // No need to poll for weather data here anymore
