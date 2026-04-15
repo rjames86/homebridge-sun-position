@@ -52,6 +52,12 @@
         "minimum": 1,
         "maximum": 60,
         "description": "How often to update sun position and weather data (in minutes)"
+      },
+      "debug": {
+        "title": "Debug Logging",
+        "type": "boolean",
+        "default": false,
+        "description": "Log debug messages at info level without restarting Homebridge with -D"
       }
     }
   },
@@ -79,7 +85,8 @@
       "type": "fieldset",
       "title": "Advanced Settings",
       "items": [
-        "updatePeriod"
+        "updatePeriod",
+        "debug"
       ]
     }
   ]

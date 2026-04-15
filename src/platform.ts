@@ -14,6 +14,7 @@ export interface SunPositionConfig extends PlatformConfig {
   tempestKey?: string;
   tempestStationID?: string;
   updatePeriod?: number;
+  debug?: boolean;
 }
 
 /**
@@ -72,6 +73,14 @@ export class SunPositionPlatform implements DynamicPlatformPlugin {
    * This function is invoked when homebridge restores cached accessories from disk at startup.
    * It should be used to set up event handlers for characteristics and update respective values.
    */
+  debugLog(message: string, ...args: unknown[]) {
+    if (this.config.debug) {
+      this.log.info('[DEBUG] ' + message, ...args);
+    } else {
+      this.log.debug(message, ...args);
+    }
+  }
+
   configureAccessory(accessory: PlatformAccessory) {
     this.log.info('Loading accessory from cache:', accessory.displayName);
 
