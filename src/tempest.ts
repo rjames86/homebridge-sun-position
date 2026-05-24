@@ -459,6 +459,31 @@ export class Tempest extends EventEmitter {
     }, delay);
   }
 
+  async forceReconnect(stationId: string, logger: Logging): Promise<void> {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
+
+    if (this.ws) {
+      const ws = this.ws;
+      this.ws = undefined;
+      this.isConnecting = false;
+      ws.removeAllListeners();
+      ws.close(1000, 'Reconnecting stale connection');
+      setTimeout(() => { try { ws.terminate(); } catch (_) { /* ignore */ } }, 2000);
+    }
+
+    this.consecutiveFailures = 0;
+    this.reconnectInterval = 30000;
+
+    try {
+      await this.connectWebSocket(stationId, logger);
+    } catch (error) {
+      logger.error(`Force reconnect failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
+    }
+  }
+
   async reconnectIfNeeded(stationId: string, logger: Logging): Promise<boolean> {
     if (this.isConnected()) {
       return true;

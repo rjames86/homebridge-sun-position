@@ -329,7 +329,7 @@ export class SunPositionAccessory {
       }
 
       this.platform.log.info(`Weather update (${source}) - T: ${tempestData.airTemperature}°C, H: ${tempestData.humidity}%, ` +
-        `P: ${tempestData.pressure}MB, UV: ${tempestData.uvIndex}, Wind: ${tempestData.windSpeed}m/s @ ${tempestData.windDirection}°, ` +
+        `P: ${tempestData.pressure}MB, UV: ${tempestData.uvIndex}, Lux: ${lux}, Wind: ${tempestData.windSpeed}m/s @ ${tempestData.windDirection}°, ` +
         `Battery: ${tempestData.batteryLevel}% (${tempestData.batteryVoltage}V)`);
 
       // Update main light sensor
@@ -405,10 +405,13 @@ export class SunPositionAccessory {
           this.platform.log.info('No WebSocket updates recently, using HTTP API');
         }
 
-        // Try to reconnect WebSocket if disconnected (but don't be aggressive)
+        // Reconnect if disconnected, or force-reconnect a zombie (connected but silent 20+ min)
         if (!this.tempest.isConnected()) {
           this.platform.log.info('WebSocket disconnected, attempting reconnection');
           await this.tempest.reconnectIfNeeded(stationId, this.platform.log);
+        } else if (timeSinceLastWebSocketUpdate > 20 * 60 * 1000) {
+          this.platform.log.warn('WebSocket connected but no data in 20+ minutes, forcing reconnect');
+          await this.tempest.forceReconnect(stationId, this.platform.log);
         }
 
         // Use HTTP API for current data
