@@ -47,7 +47,7 @@ export class SunPositionAccessory {
   private tempest?: Tempest;
   private updateTimer?: NodeJS.Timeout;
   private weatherFallbackTimer?: NodeJS.Timeout;
-  private lastWebSocketUpdate: number = 0;
+  private lastWebSocketUpdate: number = Date.now();
   private altitudeCharacteristic?: Characteristic;
   private azimuthCharacteristic?: Characteristic;
 
@@ -369,11 +369,10 @@ export class SunPositionAccessory {
       //   this.solarRadiationService.updateCharacteristic(this.platform.Characteristic.CurrentAmbientLightLevel, solarAsLux);
       // }
 
-      // Update battery service
-      if (this.batteryService) {
+      // Only update battery from WebSocket — HTTP API doesn't include battery data
+      if (this.batteryService && tempestData.hasBatteryData) {
         this.batteryService.updateCharacteristic(this.platform.Characteristic.BatteryLevel, tempestData.batteryLevel);
         this.batteryService.updateCharacteristic(this.platform.Characteristic.StatusLowBattery, tempestData.isLowBattery);
-
       }
 
     } catch (err) {
@@ -437,6 +436,11 @@ export class SunPositionAccessory {
       const position = suncalc.getPosition(now, device.location.lat, device.location.long);
       const altitude = (position.altitude * 180) / Math.PI;
       const azimuth = ((position.azimuth * 180) / Math.PI + 180) % 360;
+
+      if (!Number.isFinite(altitude) || !Number.isFinite(azimuth)) {
+        this.platform.log.warn(`Sun position calculation returned invalid values — check lat/long config (altitude=${altitude}, azimuth=${azimuth})`);
+        return;
+      }
 
       this.platform.debugLog(`Sun is ${altitude.toFixed(1)}° high at ${azimuth.toFixed(1)}°`);
 

@@ -262,6 +262,11 @@ export class Observations {
     return 3.3; // Default battery voltage
   }
 
+  // True only for WebSocket observations — HTTP API doesn't include battery data
+  get hasBatteryData(): boolean {
+    return !!(this.wsObservation && this.wsObservation.obs.length > 0);
+  }
+
   // Derived properties
   get isRaining(): boolean {
     return this.precipitationType === 1 || this.rainAccumulated > 0;
@@ -304,6 +309,7 @@ export class Tempest extends EventEmitter {
   private maxRetries = 10;
   private deviceId?: number;
   private forecastCache?: { days: ForecastDay[]; fetchedAt: number };
+  private reconnectStopped = false;
 
   constructor(token: string) {
     super();
@@ -323,11 +329,12 @@ export class Tempest extends EventEmitter {
 
     const { data } = await axios.get<TempestForecastResponse>(FORECAST_URL(stationId), {
       params: { token: this.token },
+      timeout: 30000,
     });
 
     const days: ForecastDay[] = data.forecast.daily.map(d => ({
       dayStartLocal: d.day_start_local,
-      conditions: d.conditions,
+      conditions: d.conditions ?? '',
       tempHigh: d.air_temp_high,
       tempLow: d.air_temp_low,
       rainChance: d.day_precip_probability ?? 0,
@@ -396,6 +403,7 @@ export class Tempest extends EventEmitter {
       this.isConnecting = false;
       this.consecutiveFailures = 0;
       this.reconnectInterval = 30000; // Reset interval
+      this.reconnectStopped = false;
       logger.info('Connected to Tempest WebSocket');
       this.emit('connected');
 
@@ -494,8 +502,9 @@ export class Tempest extends EventEmitter {
 
     this.consecutiveFailures++;
 
-    // Stop trying after max retries
-    if (this.consecutiveFailures >= this.maxRetries) {
+    // Stop trying after max retries (> not >= so all maxRetries attempts fire)
+    if (this.consecutiveFailures > this.maxRetries) {
+      this.reconnectStopped = true;
       logger.error(`Max reconnection attempts (${this.maxRetries}) reached. Stopping reconnection attempts.`);
       return;
     }
@@ -505,7 +514,7 @@ export class Tempest extends EventEmitter {
     const jitter = Math.random() * 0.3 * baseDelay; // 30% jitter
     const delay = baseDelay + jitter;
 
-    logger.info(`Scheduling WebSocket reconnection in ${Math.round(delay / 1000)} seconds (attempt ${this.consecutiveFailures + 1}/${this.maxRetries})`);
+    logger.info(`Scheduling WebSocket reconnection in ${Math.round(delay / 1000)} seconds (attempt ${this.consecutiveFailures}/${this.maxRetries})`);
 
     this.reconnectTimer = setTimeout(async () => {
       try {
@@ -527,12 +536,18 @@ export class Tempest extends EventEmitter {
       this.ws = undefined;
       this.isConnecting = false;
       ws.removeAllListeners();
-      ws.close(1000, 'Reconnecting stale connection');
-      setTimeout(() => { try { ws.terminate(); } catch (_) { /* ignore */ } }, 2000);
+      // Wait for close handshake before opening a new connection to avoid briefly
+      // holding two simultaneous connections against the WeatherFlow rate limit.
+      await new Promise<void>((resolve) => {
+        ws.once('close', resolve);
+        ws.close(1000, 'Reconnecting stale connection');
+        setTimeout(() => { try { ws.terminate(); } catch (_) { /* ignore */ } resolve(); }, 2000);
+      });
     }
 
-    this.consecutiveFailures = 0;
-    this.reconnectInterval = 30000;
+    // Allow reconnect attempts after maxRetries; don't reset backoff counters so
+    // the exponential backoff state is preserved if the server keeps rejecting.
+    this.reconnectStopped = false;
 
     try {
       await this.connectWebSocket(stationId, logger);
@@ -554,6 +569,12 @@ export class Tempest extends EventEmitter {
     // If a reconnect is already scheduled via backoff, don't bypass it
     if (this.reconnectTimer) {
       logger.debug('WebSocket reconnect already scheduled, skipping manual reconnect');
+      return false;
+    }
+
+    // Respect the maxRetries stopper — forceReconnect bypasses this for zombie detection
+    if (this.reconnectStopped || this.consecutiveFailures >= this.maxRetries) {
+      logger.debug('Max reconnection attempts reached, skipping manual reconnect');
       return false;
     }
 

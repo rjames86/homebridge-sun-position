@@ -31,6 +31,7 @@ export class SunPositionPlatform implements DynamicPlatformPlugin {
   private readonly accessoryHandlers: SunPositionAccessory[] = [];
   private readonly forecastHandlers: ForecastAccessory[] = [];
   private forecastRefreshTimer?: NodeJS.Timeout;
+  private forecastShuttingDown = false;
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   public readonly CustomServices: any;
@@ -57,6 +58,7 @@ export class SunPositionPlatform implements DynamicPlatformPlugin {
 
     this.api.on('shutdown', () => {
       log.debug('Homebridge shutting down, cleaning up accessories');
+      this.forecastShuttingDown = true;
       if (this.forecastRefreshTimer) {
         clearInterval(this.forecastRefreshTimer);
       }
@@ -164,10 +166,13 @@ export class SunPositionPlatform implements DynamicPlatformPlugin {
     const refresh = async () => {
       try {
         const days = await tempest.getForecast(stationId);
+        if (this.forecastShuttingDown) return;
         this.log.info(`Forecast refreshed: ${days.length} days available`);
         for (let i = 0; i < this.forecastHandlers.length; i++) {
           if (days[i]) {
             this.forecastHandlers[i].update(days[i]);
+          } else {
+            this.log.warn(`No forecast data for ${FORECAST_LABELS[i]}, keeping previous values`);
           }
         }
       } catch (err) {
