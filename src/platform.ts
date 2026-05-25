@@ -1,6 +1,8 @@
 import type { API, Characteristic, DynamicPlatformPlugin, Logging, PlatformAccessory, PlatformConfig, Service } from 'homebridge';
 
 import { SunPositionAccessory } from './platformAccessory';
+import { ForecastAccessory } from './forecastAccessory';
+import { Tempest } from './tempest';
 import { PLATFORM_NAME, PLUGIN_NAME } from './settings';
 
 // This is only required when using Custom Services and Characteristics not support by HomeKit
@@ -17,21 +19,19 @@ export interface SunPositionConfig extends PlatformConfig {
   debug?: boolean;
 }
 
-/**
- * SunPositionPlatform
- * This class is the main constructor for your plugin, this is where you should
- * parse the user config and discover/register accessories with Homebridge.
- */
+const FORECAST_LABELS = ['Today', 'Tomorrow', 'In 2 Days'];
+const FORECAST_REFRESH_INTERVAL = 60 * 60 * 1000; // 1 hour
+
 export class SunPositionPlatform implements DynamicPlatformPlugin {
   public readonly Service: typeof Service;
   public readonly Characteristic: typeof Characteristic;
 
-  // this is used to track restored cached accessories
   public readonly accessories: Map<string, PlatformAccessory> = new Map();
   public readonly discoveredCacheUUIDs: string[] = [];
   private readonly accessoryHandlers: SunPositionAccessory[] = [];
+  private readonly forecastHandlers: ForecastAccessory[] = [];
+  private forecastRefreshTimer?: NodeJS.Timeout;
 
-  // This is only required when using Custom Services and Characteristics not support by HomeKit
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   public readonly CustomServices: any;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -45,34 +45,27 @@ export class SunPositionPlatform implements DynamicPlatformPlugin {
     this.Service = api.hap.Service;
     this.Characteristic = api.hap.Characteristic;
 
-    // This is only required when using Custom Services and Characteristics not support by HomeKit
     this.CustomServices = new EveHomeKitTypes(this.api).Services;
     this.CustomCharacteristics = new EveHomeKitTypes(this.api).Characteristics;
 
     this.log.debug('Finished initializing platform:', this.config.name);
 
-    // When this event is fired it means Homebridge has restored all cached accessories from disk.
-    // Dynamic Platform plugins should only register new accessories after this event was fired,
-    // in order to ensure they weren't added to homebridge already. This event can also be used
-    // to start discovery of new accessories.
     this.api.on('didFinishLaunching', () => {
       log.debug('Executed didFinishLaunching callback');
-      // run the method to discover / register your devices as accessories
       this.discoverDevices();
     });
 
     this.api.on('shutdown', () => {
       log.debug('Homebridge shutting down, cleaning up accessories');
+      if (this.forecastRefreshTimer) {
+        clearInterval(this.forecastRefreshTimer);
+      }
       for (const handler of this.accessoryHandlers) {
         handler.destroy();
       }
     });
   }
 
-  /**
-   * This function is invoked when homebridge restores cached accessories from disk at startup.
-   * It should be used to set up event handlers for characteristics and update respective values.
-   */
   debugLog(message: string, ...args: unknown[]) {
     if (this.config.debug) {
       this.log.info('[DEBUG] ' + message, ...args);
@@ -83,18 +76,12 @@ export class SunPositionPlatform implements DynamicPlatformPlugin {
 
   configureAccessory(accessory: PlatformAccessory) {
     this.log.info('Loading accessory from cache:', accessory.displayName);
-
-    // add the restored accessory to the accessories cache, so we can track if it has already been registered
     this.accessories.set(accessory.UUID, accessory);
   }
 
-  /**
-   * Discover and register the sun position accessory.
-   */
   discoverDevices() {
-    // Validate configuration
-    if (!this.config.location || 
-        !Number.isFinite(this.config.location.lat) || 
+    if (!this.config.location ||
+        !Number.isFinite(this.config.location.lat) ||
         !Number.isFinite(this.config.location.long)) {
       this.log.error('Missing or invalid location configuration');
       return;
@@ -109,50 +96,89 @@ export class SunPositionPlatform implements DynamicPlatformPlugin {
       updatePeriod: this.config.updatePeriod || 5,
     };
 
-    // Generate UUID for the sun position accessory
+    // Register main sun/weather accessory
     const uuid = this.api.hap.uuid.generate(sunDevice.uniqueId);
-
-    // Check if accessory already exists
     const existingAccessory = this.accessories.get(uuid);
 
     if (existingAccessory) {
-      // the accessory already exists
       this.log.info('Restoring existing accessory from cache:', existingAccessory.displayName);
-
-      // Update the context with current config
       existingAccessory.context.device = sunDevice;
       this.api.updatePlatformAccessories([existingAccessory]);
-
-      // create the accessory handler for the restored accessory
       this.accessoryHandlers.push(new SunPositionAccessory(this, existingAccessory));
     } else {
-      // the accessory does not yet exist, so we need to create it
       this.log.info('Adding new accessory:', sunDevice.displayName);
-
-      // create a new accessory
       const accessory = new this.api.platformAccessory(sunDevice.displayName, uuid);
-
-      // store a copy of the device object in the `accessory.context`
       accessory.context.device = sunDevice;
-
-      // create the accessory handler for the newly create accessory
       this.accessoryHandlers.push(new SunPositionAccessory(this, accessory));
-
-      // link the accessory to your platform
       this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
     }
-
-    // Track discovered UUID
     this.discoveredCacheUUIDs.push(uuid);
 
-    // you can also deal with accessories from the cache which are no longer present by removing them from Homebridge
-    // for example, if your plugin logs into a cloud account to retrieve a device list, and a user has previously removed a device
-    // from this cloud account, then this device will no longer be present in the device list but will still be in the Homebridge cache
+    // Register forecast accessories (only if Tempest is configured)
+    if (this.config.tempestKey && this.config.tempestStationID) {
+      this.discoverForecastAccessories();
+      this.startForecastRefresh();
+    }
+
+    // Remove stale cached accessories
     for (const [uuid, accessory] of this.accessories) {
       if (!this.discoveredCacheUUIDs.includes(uuid)) {
         this.log.info('Removing existing accessory from cache:', accessory.displayName);
         this.api.unregisterPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
       }
     }
+  }
+
+  private discoverForecastAccessories() {
+    for (let i = 0; i < FORECAST_LABELS.length; i++) {
+      const label = FORECAST_LABELS[i];
+      const forecastId = `forecast-day-${i}`;
+      const uuid = this.api.hap.uuid.generate(forecastId);
+
+      let accessory: PlatformAccessory;
+      const existing = this.accessories.get(uuid);
+
+      if (existing) {
+        this.log.info('Restoring forecast accessory from cache:', label);
+        existing.context.forecastId = forecastId;
+        existing.context.forecastIndex = i;
+        this.api.updatePlatformAccessories([existing]);
+        accessory = existing;
+      } else {
+        this.log.info('Adding forecast accessory:', label);
+        accessory = new this.api.platformAccessory(label, uuid);
+        accessory.context.forecastId = forecastId;
+        accessory.context.forecastIndex = i;
+        this.api.registerPlatformAccessories(PLUGIN_NAME, PLATFORM_NAME, [accessory]);
+      }
+
+      this.forecastHandlers.push(new ForecastAccessory(this, accessory));
+      this.discoveredCacheUUIDs.push(uuid);
+    }
+  }
+
+  private startForecastRefresh() {
+    const stationId = this.config.tempestStationID!;
+    const tempest = new Tempest(this.config.tempestKey!);
+
+    const refresh = async () => {
+      try {
+        const days = await tempest.getForecast(stationId);
+        this.log.info(`Forecast refreshed: ${days.length} days available`);
+        for (let i = 0; i < this.forecastHandlers.length; i++) {
+          if (days[i]) {
+            this.forecastHandlers[i].update(days[i]);
+          }
+        }
+      } catch (err) {
+        this.log.warn('Failed to refresh forecast:', err instanceof Error ? err.message : 'Unknown error');
+      }
+    };
+
+    // Fetch immediately on startup
+    refresh();
+
+    // Then refresh once per hour
+    this.forecastRefreshTimer = setInterval(refresh, FORECAST_REFRESH_INTERVAL);
   }
 }

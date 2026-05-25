@@ -6,6 +6,7 @@ import { Logging } from 'homebridge';
 const BASE_URL = 'https://swd.weatherflow.com/swd/rest';
 const STATION_OBSERVATION_URL = (stationId: string) => `${BASE_URL}/observations/station/${stationId}`;
 const STATION_METADATA_URL = (stationId: string) => `${BASE_URL}/stations/${stationId}`;
+const FORECAST_URL = (stationId: string) => `${BASE_URL}/better_forecast?station_id=${stationId}`;
 const WEBSOCKET_URL = 'wss://ws.weatherflow.com/swd/data';
 
 interface TempestObservationData {
@@ -55,6 +56,35 @@ interface ListenStopMessage {
   type: 'listen_stop';
   device_id: number;
   id: string;
+}
+
+interface TempestForecastResponse {
+  forecast: {
+    daily: Array<{
+      day_start_local: number;
+      conditions: string;
+      icon: string;
+      sunrise: number;
+      sunset: number;
+      air_temp_high: number;
+      air_temp_low: number;
+      day_precip_probability: number;
+      precip_type: string;
+      precip_accumulation_sum: number;
+    }>;
+  };
+}
+
+export interface ForecastDay {
+  dayStartLocal: number;   // unix timestamp, local midnight
+  conditions: string;
+  tempHigh: number;        // °C
+  tempLow: number;         // °C
+  rainChance: number;      // 0-100
+  rainAccumulation: number; // mm
+  precipType: string;
+  sunrise: number;
+  sunset: number;
 }
 
 interface StationMetadata {
@@ -273,6 +303,7 @@ export class Tempest extends EventEmitter {
   private consecutiveFailures = 0;
   private maxRetries = 10;
   private deviceId?: number;
+  private forecastCache?: { days: ForecastDay[]; fetchedAt: number };
 
   constructor(token: string) {
     super();
@@ -282,6 +313,32 @@ export class Tempest extends EventEmitter {
   async getStationObservation(stationId: string): Promise<Observations> {
     const response = await this.makeRequest(STATION_OBSERVATION_URL(stationId));
     return new Observations(response);
+  }
+
+  async getForecast(stationId: string, forceRefresh = false): Promise<ForecastDay[]> {
+    const ONE_HOUR = 60 * 60 * 1000;
+    if (!forceRefresh && this.forecastCache && (Date.now() - this.forecastCache.fetchedAt) < ONE_HOUR) {
+      return this.forecastCache.days;
+    }
+
+    const { data } = await axios.get<TempestForecastResponse>(FORECAST_URL(stationId), {
+      params: { token: this.token },
+    });
+
+    const days: ForecastDay[] = data.forecast.daily.map(d => ({
+      dayStartLocal: d.day_start_local,
+      conditions: d.conditions,
+      tempHigh: d.air_temp_high,
+      tempLow: d.air_temp_low,
+      rainChance: d.day_precip_probability ?? 0,
+      rainAccumulation: d.precip_accumulation_sum ?? 0,
+      precipType: d.precip_type ?? 'none',
+      sunrise: d.sunrise,
+      sunset: d.sunset,
+    }));
+
+    this.forecastCache = { days, fetchedAt: Date.now() };
+    return days;
   }
 
   async getStationMetadata(stationId: string): Promise<StationMetadata> {
